@@ -1,5 +1,7 @@
 import pytest
 
+import numpy as np
+
 import pylibrb
 from pylibrb import RubberBandStretcher, Option
 
@@ -204,3 +206,52 @@ class TestRealtimeStretcher:
 
     # since we just took all the available audio, there shouldn't be any left
     assert stretcher.retrieve_available().size == 0
+
+
+
+@pytest.fixture
+def offline_stretcher():
+  yield RubberBandStretcher(
+      sample_rate=16000,
+      channels=1,
+      options=Option.PROCESS_OFFLINE,
+      initial_time_ratio=2.0,
+  )
+
+
+class TestOfflineStretcher:
+
+  def test_set_keyframe_map_should_accept_dict(self, offline_stretcher: RubberBandStretcher):
+    offline_stretcher.set_keyframe_map({8000: 24000})
+
+  def test_set_keyframe_map_should_raise_type_error_when_not_int_mapping(
+      self, offline_stretcher: RubberBandStretcher):
+    with pytest.raises(TypeError):
+      offline_stretcher.set_keyframe_map({0.5: 'a'})
+
+  @pytest.mark.parametrize('target', [16000, 48000])
+  def test_set_keyframe_map_should_move_keyframe_to_target_position(
+      self, target: int, offline_stretcher: RubberBandStretcher):
+    stretcher = offline_stretcher
+    audio_samples, block = 32000, 1024
+    keyframe = audio_samples // 2
+    # silence, then a loud signal starting exactly at the keyframe
+    audio_data = pylibrb.create_audio_array(stretcher.channels, audio_samples)
+    audio_data[:, keyframe:] = 0.5
+    stretcher.set_max_process_size(block)
+
+    for start in range(0, audio_samples, block):
+      stretcher.study(audio_data[:, start:start + block].copy(),
+                      final=start + block >= audio_samples)
+    stretcher.set_keyframe_map({keyframe: target})
+    result = []
+    for start in range(0, audio_samples, block):
+      stretcher.process(audio_data[:, start:start + block].copy(),
+                        final=start + block >= audio_samples)
+      while stretcher.available() > 0:
+        result.append(stretcher.retrieve(stretcher.available()))
+    output = np.concatenate(result, axis=pylibrb.SAMPLES_AXIS)[0]
+
+    assert output.size == audio_samples * stretcher.time_ratio
+    onset = int(np.argmax(np.abs(output) > 0.25))
+    assert abs(onset - target) < 0.01 * output.size
